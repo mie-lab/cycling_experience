@@ -1,3 +1,4 @@
+import configparser
 import logging
 from collections import Counter
 from pathlib import Path
@@ -7,12 +8,6 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import scipy.stats as stats
-
-# --- Configuration ---
-INPUT_FILE = Path(
-    'C:/Users/agrisiute/OneDrive - ETH Zurich/Desktop/thesis/user_study/pilot/transition_technique_feedback.xlsx')
-OUTPUT_DIR = Path('C:/Users/agrisiute/OneDrive - ETH Zurich/Desktop/thesis/user_study/pilot/')
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 log = logging.getLogger(__name__)
@@ -135,7 +130,14 @@ def plot_unified_figure(df, save_path):
 
 
 def main():
-    df = pd.read_excel(INPUT_FILE)
+    """Pilot: which transition between videos participants prefer."""
+    config = configparser.ConfigParser(interpolation=configparser.ExtendedInterpolation())
+    config.read("config.ini")
+    pilot_file = Path(config["filenames"]["pilot_results_file"])
+    output_dir = Path(config["paths"]["sequence_effects_output_dir"])
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    df = pd.read_excel(pilot_file)
     df_valid = df.dropna(subset=['gender', 'age']).copy()
 
     male = (df_valid['gender'].str.lower() == 'male').sum()
@@ -156,7 +158,8 @@ def main():
     for t in TECHNIQUES: log.info(f'  {t:20s} {counts.get(t, 0)}')
 
     # 3. Plot Unified Figure
-    plot_unified_figure(df_valid, OUTPUT_DIR / 'unified_pilot_results.png')
+    plot_unified_figure(df_valid, output_dir / 'pilot_transition_techniques.png')
+
 
 if __name__ == '__main__':
     main()
