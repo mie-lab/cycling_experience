@@ -7,6 +7,8 @@ import statsmodels.api as sm
 from scipy import stats
 from semopy import Model
 from sklearn.decomposition import PCA
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from statsmodels.formula.api import ols
 from statsmodels.stats.multitest import multipletests
 
@@ -176,33 +178,39 @@ def shares_to_100(counts, decimals=1):
 # -------------------------------------------------------------------
 # HELD-OUT VALIDATION
 # -------------------------------------------------------------------
-def loco_errors(X, y, clips):
-    """Squared errors when each clip is predicted by OLS fitted on the other clips."""
-    X = np.column_stack([np.ones(len(y)), X])
-    pred = np.empty(len(y))
-    for v in np.unique(clips):
-        test = clips == v
-        beta = np.linalg.lstsq(X[~test], y[~test], rcond=None)[0]
-        pred[test] = X[test] @ beta
-    return (y - pred) ** 2
+def heldout_errors(df, channels, y):
+    """Squared errors per clip when each clip is predicted from the other clips, for the model and
+    for the participants' means. Scaling, PCA and participant means use the other clips only."""
+    errors = {}
+    for clip, test in df.groupby(c.VIDEO_ID_COL):
+        train = df[df[c.VIDEO_ID_COL] != clip]
+
+        X_train, X_test = train[[c.PARTICIPANT_ID, y]].copy(), test[[c.PARTICIPANT_ID, y]].copy()
+        for name, (cols, _) in zip(INDICES, channels):
+            pc1 = make_pipeline(StandardScaler(), PCA(n_components=1, svd_solver="full")).fit(train[cols])
+            X_train[name], X_test[name] = pc1.transform(train[cols])[:, 0], pc1.transform(test[cols])[:, 0]
+
+        means = X_train.groupby(c.PARTICIPANT_ID).mean()
+        X_train, X_test = (X[means.columns] - means.loc[X[c.PARTICIPANT_ID]].to_numpy() for X in (X_train, X_test))
+
+        fit = sm.OLS(X_train[y], X_train[INDICES]).fit()  # centred, so no intercept
+        errors[clip] = {
+            "model": ((X_test[y] - fit.predict(X_test[INDICES])) ** 2).sum(),
+            "mean": (X_test[y] ** 2).sum(),
+        }
+    return pd.DataFrame(errors).T
 
 
-def heldout_comparison(X_a, X_b, t, clips, n_boot=5000, seed=1):
+def heldout_comparison(errors_a, errors_b, n_boot=5000, seed=1):
     """Held-out R2 of two models and the gain of model b over model a. CIs resample clips."""
-    ids = np.unique(clips)
-    draws = np.random.default_rng(seed).integers(0, len(ids), (n_boot, len(ids)))
-
-    def per_clip(errors):
-        return pd.Series(errors).groupby(clips).sum().reindex(ids).to_numpy()
-
-    sst = per_clip((t - t.mean()) ** 2)
-    sse_a, sse_b = (per_clip(loco_errors(X, t, clips)) for X in (X_a, X_b))
-    diff = sse_a - sse_b
+    n, sst = len(errors_a), errors_a["mean"].to_numpy()
+    diff = (errors_a["model"] - errors_b["model"]).to_numpy()
+    draws = np.random.default_rng(seed).integers(0, n, (n_boot, n))
     boot = diff[draws].sum(axis=1) / sst[draws].sum(axis=1)
 
     return {
-        "cv_r2_a": 1 - sse_a.sum() / sst.sum(),
-        "cv_r2_b": 1 - sse_b.sum() / sst.sum(),
+        "cv_r2_a": 1 - errors_a["model"].sum() / sst.sum(),
+        "cv_r2_b": 1 - errors_b["model"].sum() / sst.sum(),
         "delta_cv_r2": diff.sum() / sst.sum(),
         "ci_low": np.quantile(boot, .025),
         "ci_high": np.quantile(boot, .975),
