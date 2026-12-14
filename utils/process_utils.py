@@ -8,7 +8,6 @@ import logging
 from sklearn.mixture import BayesianGaussianMixture, GaussianMixture
 from scipy.stats import spearmanr
 from scipy.spatial.distance import pdist
-from sklearn.decomposition import PCA
 import re
 from typing import Sequence
 from scipy.spatial.distance import cdist
@@ -964,64 +963,6 @@ def prepare_lmm_dataframe(video_level_scores, survey_results_df, metrics):
 
     return df_model
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #-------------------------------------------------------------
 # Additional utility functions
 #-------------------------------------------------------------
@@ -1316,22 +1257,17 @@ def classify_cycleway_row(gdf):
     return gdf_classified
 
 
-def read_mllm_speed(path: Path) -> pd.DataFrame:
-    """MLLM traffic speed estimate (km/h) per video."""
+def read_mllm_events(path: Path) -> pd.DataFrame:
+    """MLLM event counts per video, defined as the manual ones (heavy = buses + trams + trucks)."""
     with open(path, "r") as f:
         raw = json.load(f)
-
-    rows = []
-    for filename, features in raw.items():
-        match = re.search(r"_video_(\d+)", filename)
-        if match:
-            rows.append({
-                c.VIDEO_ID_COL: int(match.group(1)),
-                "traffic_speed_mllm_kmh": features.get("motorized_traffic_speed_kmh"),
-            })
-    df = pd.DataFrame(rows)
-    df["traffic_speed_mllm_kmh"] = pd.to_numeric(df["traffic_speed_mllm_kmh"], errors="coerce")
-    return df
+    df = pd.DataFrame.from_dict(raw, orient="index")
+    df[c.VIDEO_ID_COL] = df.index.str.extract(r"_video_(\d+)", expand=False).astype(int)
+    df["heavy_vehicles_count"] = df["buses_passing_count"] + df["trams_passing_count"] + df["trucks_passing_count"]
+    df["light_vehicles_count"] = df["unique_motor_vehicles_count"] - df["buses_passing_count"] - df["trucks_passing_count"]
+    df["ped_and_cycl_count"] = df["unique_pedestrians_count"] + df["unique_cyclists_count"]
+    cols = ["motor_vehicle_overtakes_count", "light_vehicles_count", "heavy_vehicles_count", "ped_and_cycl_count"]
+    return df[[c.VIDEO_ID_COL] + cols].reset_index(drop=True)
 
 
 OSM_URL = "https://overpass-api.de/api/interpreter"
@@ -1420,28 +1356,12 @@ def osm_motor_lanes(roads: gpd.GeoDataFrame) -> pd.Series:
     return lanes.fillna(oneway.map({True: 1, False: 2}))
 
 
-def enrich_with_spatial_data(
-        video_geom: gpd.GeoDataFrame,
-        config: dict
-) -> gpd.GeoDataFrame:
-    """
-    Enriches video geometries with various spatial datasets within a single function.
-
-    This function processes and merges multiple data sources sequentially, adding
-    new attributes to the video geometry data at each step.
-
-    :param video_geom: GeoDataFrame containing video geometries.
-    :param config: Configuration dictionary with file paths.
-    :return: Enriched GeoDataFrame with additional spatial attributes.
-    """
-    # --- 0. SETUP ---
-    log.info("Starting spatial data enrichment process...")
+def enrich_with_spatial_data(video_geom: gpd.GeoDataFrame, config: dict) -> gpd.GeoDataFrame:
+    """Add manual labels and the GIS / OSM features to each video trace.
+    GIS features use a 15 m buffer (c.BUFFER), POIs a 50 m buffer."""
     buffer_geom = calculate_buffer(video_geom, c.BUFFER)
-
-    # Centralize all file path definitions from the config
     paths = {
         "manual_labels": Path(config["filenames"]["manual_labelling_file"]),
-        "negar_features": Path(config["filenames"]["negar_features_file"]),
         "bike_network": Path(config["filenames"]["bike_network_file"]),
         "traffic_volume": Path(config["filenames"]["traffic_volume_file"]),
         "road_network": Path(config["filenames"]["road_network_file"]),
@@ -1450,14 +1370,11 @@ def enrich_with_spatial_data(
         "greenery_share_gis": Path(config["filenames"]["greenery_file"]),
         "osm_ways": Path(config["filenames"]["osm_ways_file"]),
         "osm_context": Path(config["filenames"]["osm_context_file"]),
-        "mllm": Path(config["filenames"]["video_info_llm_extraction"]),
     }
-
-    # Work on a copy to avoid modifying the original DataFrame
     enriched_geom = video_geom.copy()
 
-    # --- 2. MERGE AND CLASSIFY BIKE NETWORK INFRASTRUCTURE ---
-    log.info("Enriching with bike network data...")
+    # --- Bicycle infrastructure (city bike network, footpaths without cycling excluded) ---
+    log.info("Bike network...")
     bike_network = gpd.read_file(paths["bike_network"], layer='taz_mm.tbl_routennetz')
     ped_only_condition = (
         (bike_network['fuss'] == 1) & (bike_network['veloweg'] == 0) &
@@ -1470,8 +1387,8 @@ def enrich_with_spatial_data(
     enriched_geom = classify_cycleway_row(enriched_geom)
     enriched_geom = enriched_geom.drop(columns=bike_network_cols, errors='ignore')
 
-    # --- 3.1 MERGE MANUAL DATA ---
-    log.info("Enriching with manually labelled data...")
+    # --- Manual video labels; heavy = buses + trams + trucks, light = other motor vehicles ---
+    log.info("Manual labels...")
     manual_labels = pd.read_excel(paths["manual_labels"])
     enriched_geom = enriched_geom.merge(manual_labels, on=c.VIDEO_ID_COL, how='left')
     enriched_geom["motor_vehicle_overtakes_presence"] = enriched_geom["motor_vehicle_overtakes_count"] > 0
@@ -1485,16 +1402,8 @@ def enrich_with_spatial_data(
             - enriched_geom["trucks_passing_count"]
         )
 
-    # --- 3.2 MERGE MLLM TRAFFIC SPEED (no manual speed label exists) ---
-    enriched_geom = enriched_geom.merge(read_mllm_speed(paths["mllm"]), on=c.VIDEO_ID_COL, how='left')
-
-    # --- 3.3 MERGE NEGAR FEATURES ---
-    log.info("Enriching with Negar features data...")
-    negar_features = pd.read_csv(paths["negar_features"])
-    enriched_geom = enriched_geom.merge(negar_features, on=c.VIDEO_ID_COL, how='left')
-
-    # --- 4. MERGE TRAFFIC VOLUME ---
-    log.info("Enriching with traffic volume data...")
+    # --- Traffic volume (AADT); 0 where the traffic model has no link ---
+    log.info("Traffic volume...")
     traffic_volume = gpd.read_file(paths["traffic_volume"])
     trucks = ['AADT_truck_veh', 'AADT_articulated_truck_veh']
     enriched_geom = merge_spatial_attribute(buffer_geom, enriched_geom, traffic_volume, ['AADT_all_veh'] + trucks,
@@ -1503,19 +1412,16 @@ def enrich_with_spatial_data(
     enriched_geom['heavy_traffic_volume'] = enriched_geom[trucks].fillna(0).sum(axis=1)
     enriched_geom = enriched_geom.drop(columns=trucks)
 
-    # --- 5. MERGE ROAD NETWORK FEATURES (SPEED, TRAMS, ONE-WAY) ---
-    log.info("Enriching with road network features (speed, trams, one-way)...")
+    # --- Road network: speed limit (0 = closed to motor traffic), tram / bus lines, one-way ---
+    log.info("Road network...")
     road_network_path = paths["road_network"]
-
-    # Speed Limits: Explicitly read only the necessary column
     speed_limits = gpd.read_file(road_network_path, layer='vas.vas_tempo_ist_event', columns=['temporegime_technical'])
     speed_limits['temporegime_technical'] = pd.to_numeric(
         speed_limits['temporegime_technical'].str.extract(r'(\d+)', expand=False), errors='coerce'
     ).astype(int)
     enriched_geom = merge_spatial_attribute(buffer_geom, enriched_geom, speed_limits, 'temporegime_technical', 'motorized_traffic_speed_kmh')
 
-    # Tram and bus lines (GIS). Own names, so they do not collide with the manual
-    # 'tram_lane_presence' / 'bus_lane_presence' labels merged above
+    # Own names, so they do not collide with the manual tram / bus lane labels
     transit = gpd.read_file(road_network_path, layer='vas.vas_verkehrstraeger_event',
                             columns=['tram_vorhanden', 'bus_vorhanden'])
     for col in ['tram_vorhanden', 'bus_vorhanden']:
@@ -1523,32 +1429,29 @@ def enrich_with_spatial_data(
     enriched_geom = merge_spatial_attribute(buffer_geom, enriched_geom, transit, ['tram_vorhanden', 'bus_vorhanden'],
                                             ['tram_line_gis', 'bus_line_gis'])
 
-    # One-Way Traffic: Read no attribute columns, only geometry
     one_way_lanes = gpd.read_file(road_network_path, layer='vas.vas_einbahn_ist_event', columns=[])
     enriched_geom = merge_spatial_boolean(buffer_geom, enriched_geom, one_way_lanes, 'one_way', 'length', threshold=20)
 
-    # Fill NaNs and explicitly set the final data type for each column individually.
     enriched_geom['motorized_traffic_speed_kmh'] = enriched_geom['motorized_traffic_speed_kmh'].fillna(0).astype(int)
     for col in ['tram_line_gis', 'bus_line_gis']:
         enriched_geom[col] = enriched_geom[col].fillna(False).astype(bool).astype(int)
 
-    # --- 6. MERGE SIDE PARKING ---
-    log.info("Enriching with side parking data...")
+    # --- Side parking (city parking points) ---
+    log.info("Side parking...")
     side_parking = gpd.read_file(paths["side_parking"], layer='taz.view_pp_ogd')
     enriched_geom = merge_spatial_count(buffer_geom, enriched_geom, side_parking, 'side_parking_count', agg_func='size')
     enriched_geom['side_parking_presence'] = enriched_geom['side_parking_count'] > 0
 
-    # --- 7. MERGE GREENERY DATA ---
-    log.info("Enriching with greenery data...")
+    # --- Tree canopy and greenery (% of the buffer area) ---
+    log.info("Greenery...")
     tree_canopy = gpd.read_file(paths["tree_canopy"])
     enriched_geom = merge_spatial_share(buffer_geom, enriched_geom, tree_canopy, 'tree_canopy_share', 'buff_area', percent=True)
-
     greenery = gpd.read_file(paths["greenery_share_gis"])
     enriched_geom = merge_spatial_share(buffer_geom, enriched_geom, greenery, 'greenery_share_gis', 'buff_area',
                                         percent=True)
 
-    # --- 8. MERGE OSM STREET LAYOUT (PUBLIC TRANSPORT LANES, MOTORISED LANES) ---
-    log.info("Enriching with OSM street layout...")
+    # --- OSM street layout: public transport lanes, motorised lanes ---
+    log.info("OSM street layout...")
     if not paths["osm_ways"].exists():
         download_osm(video_geom, paths["osm_ways"], OSM_WAYS)
     osm_ways = read_osm(paths["osm_ways"]).to_crs(buffer_geom.crs)
@@ -1563,8 +1466,8 @@ def enrich_with_spatial_data(
                                             'car_lanes_osm')
     enriched_geom['car_lanes_osm'] = enriched_geom['car_lanes_osm'].fillna(0)  # no motor road along the trace
 
-    # --- 9. MERGE OSM COUNTS (INTERSECTIONS, BUILDINGS, POINTS OF INTEREST) ---
-    log.info("Enriching with OSM intersections, buildings and points of interest...")
+    # --- OSM counts: intersections, buildings, POIs ---
+    log.info("OSM counts...")
     streets = roads[roads['highway'] != 'service']  # driveways and parking aisles are not street junctions
     enriched_geom = merge_spatial_count(buffer_geom, enriched_geom, osm_intersections(streets),
                                         'intersection_count_osm')
@@ -1580,8 +1483,6 @@ def enrich_with_spatial_data(
     # POIs generate activity from around the block, not only from the street itself
     poi_buffer = calculate_buffer(video_geom, POI_BUFFER)
     enriched_geom = merge_spatial_count(poi_buffer, enriched_geom, pois[['geometry']], 'pois_count_osm')
-
-    log.info("Spatial data enrichment process finished successfully.")
     return enriched_geom
 
 
