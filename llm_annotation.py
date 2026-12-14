@@ -23,7 +23,7 @@ FIELDS = [  # fields of the output, in this order
     "surface_material", "car_lanes_total_count", "one_way", "bike_infra_type", "bike_infra_presence",
     "bike_infra_width_estimate_meters", "side_parking_presence", "tram_lane_presence", "bus_lane_presence",
     "unique_motor_vehicles_count", "buses_passing_count", "trams_passing_count", "trucks_passing_count",
-    "motorized_traffic_speed_kmh", "motor_vehicle_overtakes_count", "motor_vehicle_overtakes_presence",
+    "average_vehicle_speed_kmh", "motor_vehicle_overtakes_count", "motor_vehicle_overtakes_presence",
     "unique_cyclists_count", "unique_pedestrians_count", "average_greenery_share", "average_building_share",
     "average_sky_share", "average_road_share",
 ]
@@ -57,7 +57,7 @@ class Answer(BaseModel):
     tram_lane_presence: bool
     bus_lane_presence: bool
     unique_motor_vehicles_count: int
-    motorized_traffic_speed_kmh: int
+    average_vehicle_speed_kmh: float
     overtakes: list[Overtake]
     heavy_vehicles: list[Heavy]
     unique_cyclists_count: int
