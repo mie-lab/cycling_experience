@@ -16,35 +16,46 @@ import utils.sem_utils as sem
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
+# Variable names as in Table 2 of the paper
 FEATURE_LABELS = {
     "valence": "Valence",
     "arousal": "Arousal",
     "SCL_Mean": "SCL",
-    "SCR_Peaks_N": "SCR peaks",
-    "SCR_Peaks_Amplitude_Mean": "SCR amplitude",
+    "SCR_Peaks_N": "SCR peak count",
+    "SCR_Peaks_Amplitude_Mean": "Mean SCR amplitude",
     "PPG_Rate_Mean": "Mean heart rate",
     "HRV_RMSSD": "HRV RMSSD",
-    "bike_infra_type_numeric": "Bike infra. level",
+    "bike_infra_type_numeric": "Bicycle infra. level",
     "pt_lane_osm": "Public transport lane",
     "intersection_count_osm": "Intersection count",
     "car_lanes_osm": "Motorised lane count",
     "side_parking_presence": "Side parking",
-    "greenery_share_gis": "Greenery share (GIS)",
+    "greenery_share_gis": "Greenery share",
     "building_count_osm": "Building count",
     "tree_canopy_share": "Tree canopy share",
-    "average_greenery_share": "Greenery share (Seg.)",
-    "average_building_share": "Building share (Seg.)",
-    "average_sky_share": "Sky share (Seg.)",
-    "average_road_share": "Road share (Seg.)",
+    "average_greenery_share": "Avg. greenery share",
+    "average_building_share": "Avg. building share",
+    "average_sky_share": "Avg. sky share",
+    "average_road_share": "Avg. road share",
     "traffic_volume": "Traffic volume (AADT)",
-    "heavy_traffic_volume": "Heavy traffic volume (AADT)",
+    "heavy_traffic_volume": "Heavy-vehicle traffic volume",
     "motorized_traffic_speed_kmh": "Speed limit",
     "pois_count_osm": "POI count",
     "ped_and_cycl_count": "Ped. & cyclist count",
     "motor_vehicle_overtakes_count": "Overtake count",
     "light_vehicles_count": "Light vehicle count",
-    "traffic_speed_mllm_kmh": "Traffic speed",
     "heavy_vehicles_count": "Heavy vehicle count",
+    "average_vehicle_speed_kmh": "Avg. vehicle speed",
+}
+
+# Table 4: column -> (category, options in table order)
+DEMOGRAPHICS = {
+    "Gender": ("Gender", ["Male", "Female", "Non-binary"]),
+    "Age": ("Age", ["18-25 years", "26-35 years"]),
+    "Cycling_frequency": ("Cycling Frequency", ["Infrequent", "Occasional", "Frequent"]),
+    "Cycling_confidence": ("Cycling Confidence", ["Confident", "Not confident"]),
+    "Cycling_purpose": ("Cycling Purpose", ["Commuting", "Recreational", "I do not cycle"]),
+    "Cycling_environment": ("Cycling Environment", ["Urban area", "Rural area", "I do not cycle", "Other"]),
 }
 
 
@@ -60,12 +71,13 @@ def main():
     lab_setup_file = Path(config["filenames"]["lab_experiment_setup_file"])
     physio_file = Path(config["filenames"]["physiological_results_file"])
     ground_truth_file = Path(config["filenames"]["video_info_ground_truth"])
+    mllm_file = Path(config["filenames"]["video_info_llm"])
 
     output_dir = Path(config["paths"]["dynamic_gap_output_dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
 
     PHYSIO_EXCLUDE = {0, 3, 12, 24}  # recording failure (0, 3, 24), medical reason (12)
-    N_PLANNED = 600  # 60 participants x 10 clips
+    N_PLANNED = 600  # 60 participants x 10 videos
     AFFECT = [c.VALENCE, c.AROUSAL]
     PHYSIO_METRICS = ["SCL_Mean", "SCR_Peaks_N", "SCR_Peaks_Amplitude_Mean", "PPG_Rate_Mean", "HRV_RMSSD"]
     LOG_VARS = [
@@ -94,7 +106,7 @@ def main():
     )
     DYNAMIC_EVENTS = (
         ["ped_and_cycl_count", "light_vehicles_count", "motor_vehicle_overtakes_count",
-         "heavy_vehicles_count", "traffic_speed_mllm_kmh"],
+         "heavy_vehicles_count", "average_vehicle_speed_kmh"],
         "motor_vehicle_overtakes_count",
     )
 
@@ -102,9 +114,9 @@ def main():
         "Planner": (STATIC, VISUAL_GIS, DYNAMIC_GIS),             # M1
         "Visual": (STATIC, VISUAL_SEG, DYNAMIC_GIS),              # M2
         "Temporal": (STATIC, VISUAL_GIS, DYNAMIC_EVENTS),         # M3
-        "Visual-Temporal": (STATIC, VISUAL_SEG, DYNAMIC_EVENTS),  # M4
+        "Visual–Temporal": (STATIC, VISUAL_SEG, DYNAMIC_EVENTS),  # M4
     }
-    MAIN_SCENARIO = "Visual-Temporal"  # M5-M8
+    MAIN_SCENARIO = "Visual–Temporal"  # M5-M8
 
     FEATURES = []
     for channels in SCENARIOS.values():
@@ -119,7 +131,7 @@ def main():
         ("car_lanes_osm", "average_road_share"),
         ("traffic_volume", "light_vehicles_count"),
         ("traffic_volume", "motor_vehicle_overtakes_count"),
-        ("motorized_traffic_speed_kmh", "traffic_speed_mllm_kmh"),
+        ("motorized_traffic_speed_kmh", "average_vehicle_speed_kmh"),
         ("pois_count_osm", "ped_and_cycl_count"),
         ("heavy_traffic_volume", "heavy_vehicles_count"),
     ]
@@ -138,7 +150,7 @@ def main():
     )
     experiment_setup = pd.read_csv(lab_setup_file, header=None).set_index(0)
 
-    demo_cols = ["Gender", "Age", "Cycling_frequency", "Cycling_confidence", "Cycling_purpose", "Cycling_environment"]
+    demo_cols = list(DEMOGRAPHICS)
     demographics_df = lab_results_df[demo_cols].rename_axis(c.PARTICIPANT_ID).reset_index()
 
     scores = (
@@ -167,7 +179,10 @@ def main():
     physio = utils.physio_utils.get_physio_trial_df(df_physio, experiment_setup, c.TRIAL_1, PHYSIO_METRICS)
     physio[c.VIDEO_ID_COL] = physio["sequence_code"].str.extract(r"video_(\d+)", expand=False).astype(int)
 
+    # Video features: GIS and segmentation; traffic events from the MLLM (manual labels only validate them)
+    events = utils.process_utils.read_mllm_events(mllm_file)
     clips = pd.read_csv(ground_truth_file)
+    clips = clips.drop(columns=events.columns.drop(c.VIDEO_ID_COL), errors="ignore").merge(events, on=c.VIDEO_ID_COL, how="left")
 
     df = (
         ratings
@@ -179,20 +194,25 @@ def main():
     df = df[~df[c.PARTICIPANT_ID].isin(PHYSIO_EXCLUDE)].reset_index(drop=True)
 
     log.info(f"Data: {len(df)} rows, {df[c.PARTICIPANT_ID].nunique()} participants, "
-             f"{df[c.VIDEO_ID_COL].nunique()} clips")
+             f"{df[c.VIDEO_ID_COL].nunique()} videos")
 
     # --- Sample and ratings ---
     n_participants = df[c.PARTICIPANT_ID].nunique()
 
     demographics = []
-    for col in demo_cols:
-        for option, group in df.groupby(col):
+    for col, (category, options) in DEMOGRAPHICS.items():
+        groups = dict(list(df.groupby(col)))
+        n = pd.Series({o: groups[o][c.PARTICIPANT_ID].nunique() for o in options})
+        assert n.sum() == n_participants, f"{col}: options do not cover all participants"
+        share = sem.shares_to_100(n)  # one decimal, sums to 100
+        for option in options:
             demographics.append({
-                "category": col,
+                "category": category,
                 "option": option,
-                "share_pct": 100 * group[c.PARTICIPANT_ID].nunique() / n_participants,
-                **{f"{y}_mean": group[y].mean() for y in AFFECT},
-                **{f"{y}_sd": group[y].std() for y in AFFECT},
+                "n": n[option],
+                "share_pct": share[option],
+                **{f"{y}_mean": groups[option][y].mean() for y in AFFECT},
+                **{f"{y}_sd": groups[option][y].std() for y in AFFECT},
             })
     demographics = pd.DataFrame(demographics).round(3)
     demographics.to_csv(output_dir / "sample_demographics.csv", index=False)
@@ -216,17 +236,17 @@ def main():
     log.info(f"Rating summary:\n{rating_summary.to_string(index=False)}")
 
     raters = df.groupby(c.VIDEO_ID_COL)[c.PARTICIPANT_ID].nunique()
-    clip_means = df.groupby(c.VIDEO_ID_COL)[AFFECT].mean()
+    video_means = df.groupby(c.VIDEO_ID_COL)[AFFECT].mean()
     sample = {
         "n_participants": n_participants,
         "n_observations": len(df),
         "retention_pct": 100 * len(df) / N_PLANNED,
-        "raters_per_clip_mean": raters.mean(),
-        "raters_per_clip_sd": raters.std(),
-        "raters_per_clip_min": raters.min(),
-        "raters_per_clip_max": raters.max(),
+        "raters_per_video_mean": raters.mean(),
+        "raters_per_video_sd": raters.std(),
+        "raters_per_video_min": raters.min(),
+        "raters_per_video_max": raters.max(),
         "va_spearman_obs_centred": stats.spearmanr(*sem.centre(df, AFFECT).T.values)[0],
-        "va_pearson_clip_means": stats.pearsonr(clip_means[c.VALENCE], clip_means[c.AROUSAL])[0],
+        "va_pearson_video_means": stats.pearsonr(video_means[c.VALENCE], video_means[c.AROUSAL])[0],
     }
 
     # Group differences: participant-clustered OLS, main groups only
@@ -247,7 +267,7 @@ def main():
     sample.to_csv(output_dir / "sample_statistics.csv", header=["value"])
     log.info(f"Sample statistics:\n{sample.to_string()}")
 
-    utils.plot_utils.plot_clip_means_va(df, output_dir / "clip_mean_ratings.png")
+    utils.plot_utils.plot_video_means_va(df, output_dir / "video_mean_ratings.png")
 
     # ==============================================================================
     # PHASE 2: INFORMATION CHANNELS AND INDICES
@@ -297,8 +317,13 @@ def main():
 
     # --- M4 vs M5: static channel mediation comparison ---
     d = model_data[MAIN_SCENARIO]
-    m5_paths, m5_r2, _ = sem.fit_path_model(sem.MEDIATION_MODEL, d)
+    m5_paths, m5_r2, m5_model = sem.fit_path_model(sem.MEDIATION_MODEL, d)
     path_estimates.append(m5_paths.assign(model="M5", scenario=MAIN_SCENARIO))
+
+    # M4 is saturated, so the chi2 of M5 tests dropping the two direct static paths
+    m5_fit = pd.Series(sem.fit_indices(m5_model)).round(4)
+    m5_fit.to_csv(output_dir / "m5_fit.csv", header=["value"])
+    log.info(f"M5 fit:\n{m5_fit.to_string()}")
 
     static = m4_paths[m4_paths["rval"] == "StaticIndex"].set_index("lval")
     static_channel = pd.DataFrame([
@@ -317,12 +342,12 @@ def main():
     # --- M6-M8: channel interactions ---
     interactions = []
     for model_id, term in sem.INTERACTIONS.items():
-        paths, r2, fit = sem.fit_path_model(sem.direct_model(AFFECT, term), d)
+        paths, r2, _ = sem.fit_path_model(sem.direct_model(AFFECT, term), d)
         path_estimates.append(paths.assign(model=model_id, scenario=MAIN_SCENARIO))
 
         inter = paths[paths["rval"] == term].set_index("lval")
         interactions.append({
-            "model": model_id, "term": term, **fit, **r2,
+            "model": model_id, "interaction": term.replace("_x_", " × "), **r2,
             **{f"beta_{y}": inter.loc[y, "Est. Std"] for y in AFFECT},
             **{f"p_{y}": inter.loc[y, "p_cluster"] for y in AFFECT},
         })
@@ -346,7 +371,7 @@ def main():
     utils.plot_utils.plot_spearman_matrix(corr, FEATURE_LABELS, output_dir / "feature_correlation_matrix.png")
 
     # Each GIS proxy vs its ground-level counterpart, across clips (numbers for the feature figure)
-    clip_df = df.groupby(c.VIDEO_ID_COL)[FEATURES + AFFECT].mean()
+    clip_df = df.groupby(c.VIDEO_ID_COL)[FEATURES + AFFECT].mean().round(8)  # rounding keeps equal values tied
     feature_pairs = []
     for gis, ground in FEATURE_PAIRS:
         feature_pairs.append({
@@ -361,13 +386,23 @@ def main():
     feature_pairs.to_csv(output_dir / "feature_pairs.csv", index=False)
     log.info(f"Feature pairs:\n{feature_pairs.to_string(index=False)}")
 
-    # Each index: what it is made of and whether it relates to affect in the expected direction
+    # Fig. 3: which GIS feature each ground-level feature replaces (road share first: its partner is static)
+    seg_rows = ["average_road_share"] + [f for f in VISUAL_SEG[0] if f != "average_road_share"]
+    substitution = [
+        ("Static", STATIC[0], [], 0),
+        ("Visual", VISUAL_GIS[0], seg_rows, 1),
+        ("Dynamic", DYNAMIC_GIS[0], DYNAMIC_EVENTS[0], 2),
+    ]
+    utils.plot_utils.plot_feature_substitution(feature_pairs, FEATURE_LABELS, substitution,
+                                               output_dir / "data_source_substitution.png")
+
+    # Each index: what it is made of and whether it relates to affect in the expected direction (Table B1)
     indices = {
         "Static": STATIC,
-        "Visual (GIS)": VISUAL_GIS,
+        "Visual (GIS features)": VISUAL_GIS,
         "Visual (segmentation)": VISUAL_SEG,
-        "Dynamic (GIS)": DYNAMIC_GIS,
-        "Dynamic (events)": DYNAMIC_EVENTS,
+        "Dynamic (GIS features)": DYNAMIC_GIS,
+        "Dynamic (video-annotated events)": DYNAMIC_EVENTS,
     }
     index_summary = []
     for name, (cols, ref) in indices.items():
@@ -414,20 +449,18 @@ def main():
     comparisons = [
         ("Planner", "Visual"),
         ("Planner", "Temporal"),
-        ("Planner", "Visual-Temporal"),
-        ("Temporal", "Visual-Temporal"),
+        ("Planner", "Visual–Temporal"),
+        ("Temporal", "Visual–Temporal"),
     ]
-    clip_ids = df[c.VIDEO_ID_COL].to_numpy()
+    errors = {
+        (scenario, y): sem.heldout_errors(df, channels, y)
+        for scenario, channels in SCENARIOS.items() for y in AFFECT
+    }
 
     scenario_gap = []
     for a, b in comparisons:
         for y in AFFECT:
-            result = sem.heldout_comparison(
-                model_data[a][sem.INDICES].to_numpy(),
-                model_data[b][sem.INDICES].to_numpy(),
-                df[y].to_numpy(),
-                clip_ids,
-            )
+            result = sem.heldout_comparison(errors[a, y], errors[b, y])
             scenario_gap.append({"scenario_a": a, "scenario_b": b, "outcome": y, **result})
 
     scenario_gap = pd.DataFrame(scenario_gap).round(4)
