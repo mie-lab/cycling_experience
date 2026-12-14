@@ -137,8 +137,6 @@ DATA_COLS = [
     "traffic_volume",
     "average_greenery_share",
     "motor_vehicle_overtakes_count",
-    #"motor_vehicle_overtakes_presence",
-    #"ped_and_cycl_count"
 ]
 NUMERIC_FIELDS = [
     "car_lanes_total_count",
@@ -151,7 +149,10 @@ NUMERIC_FIELDS = [
     "motor_vehicle_overtakes_count",
     "unique_cyclists_count",
     "unique_pedestrians_count",
-    'average_greenery_share'
+    "average_greenery_share",
+    "average_building_share",
+    "average_sky_share",
+    "average_road_share",
 ]
 CATEGORICAL_BOOLEAN_FIELDS = [
     "surface_material",
@@ -160,6 +161,7 @@ CATEGORICAL_BOOLEAN_FIELDS = [
     "bike_infra_presence",
     "side_parking_presence",
     "tram_lane_presence",
+    "bus_lane_presence",
     "motor_vehicle_overtakes_presence"
 ]
 
