@@ -84,7 +84,7 @@ def direct_model(outcomes, interaction=None):
 
 def fit_indices(model):
     """ML fit indices from the full log-likelihood (semopy's own LogLik and DoF are not
-    the standard ones). Saturated models get CFI = TLI = 1 and RMSEA = 0."""
+    the standard ones). Only informative for non-saturated models (M5)."""
     n, s = model.n_samples, model.mx_cov
     sigma = model.calc_sigma()[0]
     p = s.shape[0]
@@ -119,7 +119,7 @@ def fit_indices(model):
 
 def fit_path_model(desc, data):
     """Fit a path model with semopy (ML). Each equation is refitted with OLS for R2 and
-    clip-clustered standard errors. Returns paths, R2 and fit indices."""
+    clip-clustered standard errors. Returns paths, R2 and the fitted model."""
     model = Model(desc)
     model.fit(data)
     est = model.inspect(std_est=True)
@@ -142,7 +142,7 @@ def fit_path_model(desc, data):
     if gap > 1e-3:
         log.warning(f"semopy and OLS estimates differ by up to {gap:.4f}")
 
-    return paths, r2, fit_indices(model)
+    return paths, r2, model
 
 
 def holm(p):
@@ -161,6 +161,18 @@ def rating_reliability(df, y):
     return (ms_b - ms_w) / (ms_b + (k - 1) * ms_w), (ms_b - ms_w) / ms_b
 
 
+def shares_to_100(counts, decimals=1):
+    """Percentages rounded so they still sum to 100 (largest remainder; ties go to the larger group)."""
+    step = 10 ** -decimals
+    pct = 100 * counts / counts.sum()
+    out = np.floor(pct / step + 1e-9) * step
+    left = int(round((100 - out.sum()) / step))
+    rest = (pct - out).round(9)
+    up = sorted(counts.index, key=lambda o: (-rest[o], -counts[o]))[:left]
+    out[up] += step
+    return out.round(decimals)
+
+
 # -------------------------------------------------------------------
 # HELD-OUT VALIDATION
 # -------------------------------------------------------------------
@@ -175,7 +187,7 @@ def loco_errors(X, y, clips):
     return (y - pred) ** 2
 
 
-def heldout_comparison(X_a, X_b, t, clips, n_boot=2000, seed=1):
+def heldout_comparison(X_a, X_b, t, clips, n_boot=5000, seed=1):
     """Held-out R2 of two models and the gain of model b over model a. CIs resample clips."""
     ids = np.unique(clips)
     draws = np.random.default_rng(seed).integers(0, len(ids), (n_boot, len(ids)))
