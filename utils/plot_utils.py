@@ -3204,8 +3204,8 @@ def plot_sequence_rules(seq, indices, value, xlabel, save_path):
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 
-def plot_clip_means_va(df, save_path):
-    """Clip means in valence-arousal space, error bars = SE."""
+def plot_video_means_va(df, save_path):
+    """Video means in valence-arousal space, error bars = SE."""
     s = df.groupby(c.VIDEO_ID_COL)[[c.VALENCE, c.AROUSAL]].agg(["mean", "sem"])
     fig, ax = plt.subplots(figsize=(9, 9))
     sc = ax.scatter(s["valence", "mean"], s["arousal", "mean"],
@@ -3232,7 +3232,7 @@ def plot_clip_means_va(df, save_path):
 
 
 def plot_r2_scenarios(r2, save_path):
-    """R2 of valence and arousal across the information scenarios."""
+    """R2 of valence and arousal across the four scenarios (M1-M4)."""
     cmap = plt.get_cmap("vlag")
     x = np.arange(len(r2))
     fig, ax = plt.subplots(figsize=(8, 4))
@@ -3276,8 +3276,80 @@ def plot_top3_bars(res, save_path):
                     palette=palette, ax=ax)
         for bars in ax.containers:
             ax.bar_label(bars, fmt="%.2f", fontsize=10, padding=2)
-        ax.set(title=f"Index correlation with {y.capitalize()}", xlabel="Information scenario",
+        ax.set(title=y.capitalize(), xlabel="Scenario",
                ylabel="Absolute Spearman correlation ($|\\rho|$)", ylim=(0, 0.85))
+        ax.legend(title="Channel index")
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_feature_substitution(pairs, labels, channels, save_path):
+    """Fig. 3: GIS features (M1) replaced by ground-level features (M2-M4), with Spearman rho on the arrows.
+    channels: [(name, gis_cols, ground_cols, column of the ground features)], static channel first."""
+    cmap = plt.get_cmap("vlag")
+    colours = {"Static": cmap(0.05), "Visual": "#95A5A6", "Dynamic": cmap(0.95)}  # as in Fig. B2
+    x = [0, 1.65, 3.3, 4.95]
+    w, h = 1.15, 0.62
+    rho = {(g, v): r for g, v, r in zip(pairs["gis"], pairs["ground"], pairs["rho_pair"])}
+
+    # Rows: static features, then ground-level features of each channel; GIS features sit next to their partners
+    row, y = {}, 0.0
+    for name, gis, ground, _ in channels:
+        for f in (gis if name == "Static" else ground):
+            row[f] = y
+            y -= 1
+        y -= 0.5
+    for name, gis, ground, _ in channels[1:]:
+        for f in gis:
+            row[f] = np.mean([row[v] for g, v in rho if g == f])
+
+    fig, ax = plt.subplots(figsize=(16, 0.62 * -y + 1.2))
+
+    def box(f, col, colour):
+        ax.add_patch(mpatches.FancyBboxPatch((x[col] - w / 2, row[f] - h / 2), w, h, boxstyle="round,pad=0.02,rounding_size=0.08",
+                                             facecolor=colour, edgecolor="none"))
+        ax.text(x[col], row[f], labels.get(f, f), ha="center", va="center", color="white", fontsize=12)
+
+    def arrow(f, a, t, b, colour, rad=0.0):
+        ax.annotate("", xy=(x[b] - w / 2 - 0.02, row[t]), xytext=(x[a] + w / 2 + 0.02, row[f]),
+                    arrowprops=dict(arrowstyle="-|>", ls="--", lw=1.1, color=colour, shrinkA=0, shrinkB=0,
+                                    connectionstyle=f"arc3,rad={rad}"))
+
+    for name, gis, ground, col in channels:
+        colour = colours[name]
+        if name == "Static":
+            for f in gis:
+                box(f, 0, colour)
+                box(f, 3, colour)
+                arrow(f, 0, f, 3, colour)
+            continue
+        for f in gis:
+            box(f, 0, colours[name])
+        for v in ground:
+            box(v, col, colour)
+            box(v, 3, colour)
+            arrow(v, col, v, 3, colour)
+    for (g, v), r in rho.items():  # GIS feature -> ground-level counterpart
+        col = next(col for _, _, ground, col in channels if v in ground)
+        colour = next(colours[n] for n, _, ground, _ in channels if v in ground)
+        rad = 0.0 if abs(row[g] - row[v]) < 0.01 else -0.12 * np.sign(row[v] - row[g])
+        arrow(g, 0, v, col, colour, rad)
+        ax.text(x[col] - w / 2 - 0.08, row[v] + 0.1, f"{r:.2f}".replace("-", "−"), ha="right",
+                va="bottom", fontsize=12)
+
+    for xi, title in zip(x, ["Planner (M1)", "Visual (M2)", "Temporal (M3)", "Visual–Temporal (M4)"]):
+        ax.text(xi, 0.75, title, ha="center", va="bottom", fontsize=14, fontweight="bold")
+    for name, gis, ground, _ in channels:
+        rows = [row[f] for f in (gis if name == "Static" else ground)]
+        ax.text(x[0] - w / 2 - 0.12, np.mean(rows), f"{name} channel", rotation=90, ha="right", va="center",
+                fontsize=14, fontweight="bold")
+    ax.annotate("", xy=(x[3] - w / 2, y - 0.1), xytext=(x[0] + w / 2, y - 0.1),
+                arrowprops=dict(arrowstyle="-|>", color="gray", lw=1.5))
+    ax.text(x[0], y - 0.1, "Planner View", ha="center", va="center", fontsize=14, color="gray", fontweight="bold")
+    ax.text(x[3], y - 0.1, "Cyclist View", ha="center", va="center", fontsize=14, color="gray", fontweight="bold")
+    ax.set(xlim=(x[0] - w / 2 - 0.45, x[3] + w / 2 + 0.05), ylim=(y - 0.6, 1.3))
+    ax.axis("off")
     fig.tight_layout()
     fig.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
