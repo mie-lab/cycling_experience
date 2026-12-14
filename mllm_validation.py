@@ -15,12 +15,13 @@ log = logging.getLogger(__name__)
 
 # field -> (feature, reference, group), in table order. Left out: bike lane width (no reference)
 MANUAL, SEGMENTATION = "Manual annotation", "Semantic segmentation (SegFormer)"
-EVENTS, COUNTS, STREET, VIEW = "Event counts used in the analysis", "Single counts", "Street attributes", "Scene composition"
+EVENTS, COUNTS, STREET, VIEW = "Traffic events used in the analysis", "Single counts", "Street attributes", "Scene composition"
 TABLE_A1 = {
     "motor_vehicle_overtakes_count": ("Overtakes (n)", MANUAL, EVENTS),
     "light_vehicles_count": ("Light vehicles (n)", MANUAL, EVENTS),
     "heavy_vehicles_count": ("Heavy vehicles (n)", MANUAL, EVENTS),
     "ped_and_cycl_count": ("Pedestrians and cyclists (n)", MANUAL, EVENTS),
+    "average_vehicle_speed_kmh": ("Vehicle speed (km/h)", "City speed limit (GIS)", EVENTS),
     "unique_motor_vehicles_count": ("Motor vehicles (n)", MANUAL, COUNTS),
     "buses_passing_count": ("Buses (n)", MANUAL, COUNTS),
     "trams_passing_count": ("Trams (n)", MANUAL, COUNTS),
@@ -34,13 +35,13 @@ TABLE_A1 = {
     "one_way": ("One-way street", "One-way network (GIS)", STREET),
     "side_parking_presence": ("Side parking", "Parking points (GIS)", STREET),
     "bike_infra_type": ("Bicycle infrastructure type", "City bike network (GIS)", STREET),
-    "motorized_traffic_speed_kmh": ("Speed limit (km/h)", "City speed limit (GIS)", STREET),
     "average_greenery_share": ("Greenery share (%)", SEGMENTATION, VIEW),
     "average_building_share": ("Building share (%)", SEGMENTATION, VIEW),
     "average_sky_share": ("Sky share (%)", SEGMENTATION, VIEW),
     "average_road_share": ("Road share (%)", SEGMENTATION, VIEW),
 }
-REFERENCE_COLUMN = {"tram_lane_presence": "tram_line_gis", "surface_material": "surface_type"}
+REFERENCE_COLUMN = {"tram_lane_presence": "tram_line_gis", "surface_material": "surface_type",
+                    "average_vehicle_speed_kmh": "motorized_traffic_speed_kmh"}
 
 
 def read_mllm(path):
@@ -48,12 +49,15 @@ def read_mllm(path):
     df = pd.DataFrame.from_dict(json.loads(path.read_text(encoding="utf-8")), orient="index")
     df.index = df.index.map(lambda name: int(re.search(r"_video_(\d+)", name).group(1)))
     events = utils.process_utils.read_mllm_events(path).set_index(c.VIDEO_ID_COL)
-    return df.join(events.drop(columns="motor_vehicle_overtakes_count"))
+    return df.join(events[events.columns.difference(df.columns)])
 
 
 def compare(field, ref, x):
     """MAE for counts and shares, accuracy (%) for categories."""
-    if field.endswith(("_count", "_share", "_kmh")):
+    if field == "average_vehicle_speed_kmh":  # the limit is an upper bound; only videos with moving traffic
+        x, ref = x[x > 0], ref[x > 0]
+        return {"accuracy_pct": 100 * (x <= ref).mean(), "mae": (x - ref).abs().mean()}
+    if field.endswith(("_count", "_share")):
         return {"mae": (x - ref).abs().mean()}
     if field == "surface_material":  # labels also note cracks and colour
         ref = ref.str.replace(r"^asphalt_.*", "asphalt", regex=True)
