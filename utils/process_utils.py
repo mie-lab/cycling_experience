@@ -1266,7 +1266,8 @@ def read_mllm_events(path: Path) -> pd.DataFrame:
     df["heavy_vehicles_count"] = df["buses_passing_count"] + df["trams_passing_count"] + df["trucks_passing_count"]
     df["light_vehicles_count"] = df["unique_motor_vehicles_count"] - df["buses_passing_count"] - df["trucks_passing_count"]
     df["ped_and_cycl_count"] = df["unique_pedestrians_count"] + df["unique_cyclists_count"]
-    cols = ["motor_vehicle_overtakes_count", "light_vehicles_count", "heavy_vehicles_count", "ped_and_cycl_count"]
+    cols = ["motor_vehicle_overtakes_count", "light_vehicles_count", "heavy_vehicles_count", "ped_and_cycl_count",
+            "average_vehicle_speed_kmh"]
     return df[[c.VIDEO_ID_COL] + cols].reset_index(drop=True)
 
 
