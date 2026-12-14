@@ -3335,8 +3335,9 @@ def plot_feature_substitution(pairs, labels, channels, save_path):
         colour = next(colours[n] for n, _, ground, _ in channels if v in ground)
         rad = 0.0 if abs(row[g] - row[v]) < 0.01 else -0.12 * np.sign(row[v] - row[g])
         arrow(g, 0, v, col, colour, rad)
-        ax.text(x[col] - w / 2 - 0.08, row[v] + 0.1, f"{r:.2f}".replace("-", "−"), ha="right",
-                va="bottom", fontsize=12)
+        steep = row[g] - row[v] > 1  # label below the arrow
+        ax.text(x[col] - w / 2 - 0.08, row[v] + (-0.1 if steep else 0.2), f"{r:.2f}".replace("-", "−"), ha="right",
+                va="top" if steep else "bottom", fontsize=12)
 
     for xi, title in zip(x, ["Planner (M1)", "Visual (M2)", "Temporal (M3)", "Visual–Temporal (M4)"]):
         ax.text(xi, 0.75, title, ha="center", va="bottom", fontsize=14, fontweight="bold")
